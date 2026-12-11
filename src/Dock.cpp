@@ -6,6 +6,7 @@
  */
 
 #include "Dock.hpp"
+#include "PinnedApp.hpp"
 #include "WindowGrouping.hpp"
 #ifdef ENABLE_X11
 #include "Hotkeys.hpp"
@@ -250,16 +251,12 @@ namespace Dock
 
 		while (it != pinnedApps.end())
 		{
-			auto appInfo = AppInfos::byDesktopId((*it + ".desktop").c_str());
-			// Chrome removes the desktop file on PWA uninstall. Do not turn a
-			// missing launcher into a fuzzy match or an unknown placeholder.
-			// Keep the saved pin so a temporarily replaced launcher can return.
-			if (!appInfo && g_str_has_prefix(it->c_str(), "chrome-"))
+			auto appInfo = PinnedApp::resolve(*it, AppInfos::byDesktopId, AppInfos::search);
+			if (!appInfo)
 			{
 				++it;
 				continue;
 			}
-			if (!appInfo) appInfo = AppInfos::search(*it);
 			bool alreadyPinned = mGroups.findIf([&appInfo](std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>> entry) -> bool {
 				return entry.first == appInfo && entry.second->mPinned;
 			}) != nullptr;
