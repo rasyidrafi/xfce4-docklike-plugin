@@ -20,6 +20,7 @@ libdocklike_la_SOURCES =							\
 		SettingsDialog.cpp SettingsDialog.hpp		\
 		State.tpp 									\
 		Store.tpp									\
+		PinnedApp.hpp							\
 		WindowIdentity.hpp						\
 		WindowGrouping.hpp						\
 		register.c									\
@@ -72,7 +73,8 @@ $(plugins_DATA): $(plugins_in_files) Makefile
 
 EXTRA_DIST = $(plugins_in_files)
 
-check_PROGRAMS = test-window-identity test-window-grouping test-context-action
+check_PROGRAMS = test-window-identity test-window-grouping test-context-action test-pinned-app
+test_pinned_app_SOURCES = test-pinned-app.cpp PinnedApp.hpp
 test_context_action_SOURCES = test-context-action.cpp ContextAction.hpp
 TESTS = $(check_PROGRAMS)
 test_window_identity_SOURCES = test-window-identity.cpp WindowIdentity.hpp
