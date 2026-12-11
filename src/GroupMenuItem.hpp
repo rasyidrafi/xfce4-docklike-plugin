@@ -40,6 +40,7 @@ public:
 
 	GtkEventBox* mItem;
 	GtkGrid* mGrid;
+	GtkWidget* mContextMenu = nullptr;
 	GtkImage* mIcon;
 	GtkLabel* mLabel;
 	GtkButton* mCloseButton;

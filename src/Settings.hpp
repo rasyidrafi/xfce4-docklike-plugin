@@ -39,6 +39,7 @@ public:
 	State<int> iconSize;
 
 	State<bool> noWindowsListIfSingle;
+	State<bool> ungroupWindows;
 	State<bool> onlyDisplayVisible;
 	State<bool> onlyDisplayScreen;
 	State<bool> showPreviews;

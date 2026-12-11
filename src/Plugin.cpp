@@ -22,6 +22,62 @@
 #include "xfce-revision.h"
 #endif
 
+static void handlePinCall(GDBusConnection*, const gchar*, const gchar*, const gchar*,
+	const gchar* method, GVariant* args, GDBusMethodInvocation* invocation, gpointer data)
+{
+	const char* id;
+	gboolean desired = FALSE;
+	bool write = g_str_equal(method, "SetPinned");
+	if (write) g_variant_get(args, "(&sb)", &id, &desired);
+	else g_variant_get(args, "(&s)", &id);
+	auto plugin = static_cast<Plugin*>(data);
+	auto app = plugin->mAppInfos->byDesktopId(id);
+	if (!app)
+	{
+		g_dbus_method_invocation_return_error(invocation, G_IO_ERROR, G_IO_ERROR_NOT_FOUND, "Unknown desktop ID: %s", id);
+		return;
+	}
+	if (write) plugin->mDock->setAppPinned(app, desired);
+	g_dbus_method_invocation_return_value(invocation, g_variant_new("(b)", plugin->mDock->pinnedGroup(app) != nullptr));
+}
+
+
+void Plugin::exportPins()
+{
+	// Each instance exports the same object path under its own well-known name.
+	GError* error = nullptr;
+	gchar* address = g_dbus_address_get_for_bus_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+	if (address)
+	{
+		mPinBus = g_dbus_connection_new_for_address_sync(address,
+			GDBusConnectionFlags(G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION),
+			nullptr, nullptr, &error);
+		g_free(address);
+	}
+	if (mPinBus)
+	{
+		g_dbus_connection_set_exit_on_close(mPinBus, false);
+		static const GDBusInterfaceVTable handlers = {handlePinCall, nullptr, nullptr, {nullptr}};
+		GDBusNodeInfo* api = g_dbus_node_info_new_for_xml("<node><interface name='org.xfce.Docklike.Pins1'>"
+			"<method name='IsPinned'><arg type='s' direction='in'/><arg type='b' direction='out'/></method>"
+			"<method name='SetPinned'><arg type='s' direction='in'/><arg type='b' direction='in'/><arg type='b' direction='out'/></method>"
+			"</interface></node>", nullptr);
+		mPinRegistration = g_dbus_connection_register_object(mPinBus, "/org/xfce/Docklike/Pins", api->interfaces[0],
+			&handlers, this, nullptr, &error);
+		g_dbus_node_info_unref(api);
+		if (mPinRegistration)
+		{
+			auto name = "org.xfce.Docklike.Pins1.Instance" + std::to_string(xfce_panel_plugin_get_unique_id(mXfPlugin));
+			mPinName = g_bus_own_name_on_connection(mPinBus, name.c_str(), G_BUS_NAME_OWNER_FLAGS_NONE, nullptr, nullptr, nullptr, nullptr);
+		}
+	}
+	if (error)
+	{
+		g_warning("Could not export Docklike pins: %s", error->message);
+		g_error_free(error);
+	}
+}
+
 Plugin::Plugin(XfcePanelPlugin* xfPlugin) : mXfPlugin(xfPlugin)
 {
 	xfce_textdomain(GETTEXT_PACKAGE, PACKAGE_LOCALE_DIR, nullptr);
@@ -37,6 +93,7 @@ Plugin::Plugin(XfcePanelPlugin* xfPlugin) : mXfPlugin(xfPlugin)
 
 	mInitialized = true;
 	mDock->drawGroups();
+	exportPins();
 
 	gtk_container_add(GTK_CONTAINER(xfPlugin), mDock->mBox);
 	xfce_panel_plugin_menu_show_configure(xfPlugin);
@@ -95,6 +152,12 @@ Plugin::Plugin(XfcePanelPlugin* xfPlugin) : mXfPlugin(xfPlugin)
 				g_signal_emit_by_name(_xfPlugin, "about");
 			else if (g_strcmp0(name, "switch-to-last-window") == 0 && plugin->mSettings->keyAloneActive)
 				plugin->mXfw->switchToLastWindow();
+			else if (g_strcmp0(name, "pin") == 0 || g_strcmp0(name, "unpin") == 0)
+			{
+				auto app = plugin->mAppInfos->byDesktopId(value && G_VALUE_HOLDS_STRING(value) ? g_value_get_string(value) : nullptr);
+				if (!app) return false;
+				plugin->mDock->setAppPinned(app, g_str_equal(name, "pin"));
+			}
 			else if (g_strcmp0(name, "activate-group") == 0)
 			{
 				if (G_VALUE_HOLDS_INT64(value) && plugin->mSettings->keyComboActive)
@@ -122,6 +185,10 @@ Plugin::Plugin(XfcePanelPlugin* xfPlugin) : mXfPlugin(xfPlugin)
 
 Plugin::~Plugin()
 {
+	mInitialized = false;
+	if (mPinName) g_bus_unown_name(mPinName);
+	if (mPinRegistration) g_dbus_connection_unregister_object(mPinBus, mPinRegistration);
+	g_clear_object(&mPinBus);
 	delete mSettingsDialog;
 	delete mLauncherEntry;
 	delete mXfw;

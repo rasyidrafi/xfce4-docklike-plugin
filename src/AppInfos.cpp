@@ -24,6 +24,28 @@
 
 #include <unordered_set>
 
+AppInfo::LaunchMode AppInfo::launchMode()
+{
+	auto actions = getActions();
+	if (actions && g_strv_contains(actions, "new-window")) return LaunchMode::DesktopAction;
+	if (mId == "xfce4-terminal" || mId == "thunar") return LaunchMode::ExplicitWindow;
+	return LaunchMode::Default;
+}
+
+void AppInfo::launchAnother()
+{
+	auto mode = launchMode();
+	if (mode == LaunchMode::DesktopAction) launchAction("new-window");
+	else if (mode == LaunchMode::ExplicitWindow) {
+		const gchar* argv[] = {mId.c_str(), "--window", nullptr};
+		GError* error = nullptr;
+		if (!g_spawn_async(nullptr, const_cast<gchar**>(argv), nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr, nullptr, &error)) {
+			g_warning("Could not open new window: %s", error->message);
+			g_error_free(error);
+		}
+	} else launch();
+}
+
 void AppInfo::launch()
 {
 	if (mGAppInfo)
@@ -181,7 +203,7 @@ void AppInfos::loadDesktopEntry(const std::string& xdgDir, const std::string& fi
 	if (wmclass_ != nullptr && wmclass_[0] != '\0')
 	{
 		wmclass = Help::String::toLowercase(Help::String::trim(wmclass_));
-		mAppInfoWMClasses.set(wmclass, info);
+		mAppInfoWMClasses[wmclass].push_back(info);
 	}
 	g_free(wmclass_);
 }
@@ -227,6 +249,7 @@ AppInfos::AppInfos(Plugin* plugin) : mPlugin(plugin), mMonitor(g_app_info_monito
 			me->mAppInfoIds.clear();
 			me->mAppInfoNames.clear();
 			me->mAppInfoWMClasses.clear();
+			me->mUnknown.clear();
 			me->loadXDGDirectories();
 			me->mPlugin->mDock->drawGroups();
 		}),
@@ -251,6 +274,11 @@ static std::map<std::string, std::string> mIdMap = {
 	// the best we can do is to group all panel/plugin dialogs together
 	{"xfce4-panel", "panel-preferences"},
 	{"wrapper-2.0", "panel-preferences"},
+	{"soffice", "libreoffice-startcenter"},
+	{"libreoffice", "libreoffice-startcenter"},
+	{"radium_linux.bin", "radium"},
+	{"viberpc", "viber"},
+	{"multimc5", "multimc"},
 };
 
 static void translateId(std::string& id)
@@ -286,18 +314,37 @@ std::shared_ptr<AppInfo> AppInfos::searchByPrefix(const std::string& id, char se
 	return nullptr;
 }
 
+std::shared_ptr<AppInfo> AppInfos::byDesktopId(const char* desktopId)
+{
+	if (!desktopId || strchr(desktopId, '/') || !g_str_has_suffix(desktopId, ".desktop"))
+		return nullptr;
+	GDesktopAppInfo* desktop = g_desktop_app_info_new(desktopId);
+	if (!desktop)
+		return nullptr;
+	std::string path = g_desktop_app_info_get_filename(desktop);
+	g_object_unref(desktop);
+	std::string basename = path.substr(path.rfind('/') + 1);
+	auto info = mAppInfoIds.get(Help::String::toLowercase(basename.substr(0, basename.size() - 8)));
+	return info && info->mPath == path ? info : nullptr;
+}
+
 std::shared_ptr<AppInfo> AppInfos::search(std::string id)
 {
+	id = Help::String::toLowercase(Help::String::trim(id));
 	translateId(id);
 
 	g_debug("Searching a match for '%s'", id.c_str());
 
-	std::shared_ptr<AppInfo> ai = mAppInfoWMClasses.get(id);
-	if (ai != nullptr)
-	{
-		g_debug("App WMClass match");
-		return ai;
+	auto matches = mAppInfoWMClasses.find(id);
+	if (matches != mAppInfoWMClasses.end()) {
+		const auto& apps = matches->second;
+		if (apps.size() == 1) return apps.front();
+		for (const auto& pin : mPlugin->mSettings->pinnedAppList.get())
+			for (const auto& app : apps) if (app->mId == pin) return app;
+		for (const auto& app : apps) if (Help::String::toLowercase(app->mId) == id) return app;
+		return *std::min_element(apps.begin(), apps.end(), [](const std::shared_ptr<AppInfo>& a, const std::shared_ptr<AppInfo>& b) { return a->mId < b->mId; });
 	}
+	std::shared_ptr<AppInfo> ai;
 
 	ai = mAppInfoIds.get(id);
 	if (ai != nullptr)
@@ -331,9 +378,35 @@ std::shared_ptr<AppInfo> AppInfos::search(std::string id)
 		return ai;
 	}
 
+	gchar*** gioPath = g_desktop_app_info_search(id.c_str());
+
+	if (gioPath[0] != nullptr && gioPath[0][0] != nullptr && gioPath[0][0][0] != '\0')
+	{
+		std::string gioId = gioPath[0][0];
+		gioId = Help::String::toLowercase(gioId.substr(0, gioId.size() - 8));
+		ai = mAppInfoIds.get(gioId);
+	}
+
+	for (int i = 0; gioPath[i] != nullptr; ++i)
+		g_strfreev(gioPath[i]);
+	g_free(gioPath);
+
+	if (ai != nullptr)
+	{
+		g_debug("GIO search match");
+		return ai;
+	}
+
+
 	g_debug("No match");
 
-	return std::make_shared<AppInfo>("", "", "", id);
+	auto unknown = mUnknown.get(id);
+	if (!unknown)
+	{
+		unknown = std::make_shared<AppInfo>("", "", "", id);
+		mUnknown.set(id, unknown);
+	}
+	return unknown;
 }
 
 bool AppInfos::selectLauncher(const gchar* classId)

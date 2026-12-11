@@ -19,6 +19,8 @@
 #include "Dock.hpp"
 #include "AppInfos.hpp"
 #include "Helpers.hpp"
+#include "WindowGrouping.hpp"
+#include "PinnedApp.hpp"
 
 static GtkTargetEntry dockDestEntries[1] = {{(gchar*)"text/uri-list", 0, 0}};
 
@@ -59,8 +61,132 @@ Group* Dock::prepareGroup(std::shared_ptr<AppInfo> appInfo)
 	return group.get();
 }
 
+Group* Dock::prepareWindowGroup(std::shared_ptr<AppInfo> appInfo, GroupWindow* window)
+{
+	Group* group = mGroups.findIf([&appInfo, window](std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>> entry) -> bool {
+		return entry.first == appInfo && entry.second->mAssignedWindow == window;
+	}).get();
+	if (group != nullptr)
+		return group;
+
+	// In ungrouped mode, consume an idle pin to represent the first window.
+	// Further windows get their own group/button.
+	group = mGroups.findIf([&appInfo](std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>> entry) -> bool {
+		return entry.first == appInfo && entry.second->mPinned && entry.second->mAssignedWindow == nullptr;
+	}).get();
+	if (group != nullptr)
+	{
+		group->mAssignedWindow = window;
+		return group;
+	}
+
+	// Reuse an empty window slot where possible; no two live windows share it.
+	group = mGroups.findIf([&appInfo](std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>> entry) -> bool {
+		return entry.first == appInfo && !entry.second->mPinned && entry.second->mAssignedWindow == nullptr;
+	}).get();
+	if (group != nullptr)
+	{
+		group->mAssignedWindow = window;
+		return group;
+	}
+
+	std::shared_ptr<Group> newGroup = std::make_shared<Group>(appInfo, false, mPlugin);
+	mGroups.push(appInfo, newGroup);
+	gtk_container_add(GTK_CONTAINER(mBox), newGroup->mButton);
+	newGroup->mAssignedWindow = window;
+	return newGroup.get();
+}
+
+void Dock::releaseWindowGroup(Group* group, GroupWindow* window)
+{
+	if (group->mAssignedWindow == window)
+		group->mAssignedWindow = nullptr;
+}
+
+std::shared_ptr<Group> Dock::pinnedGroup(std::shared_ptr<AppInfo> app)
+{
+	return mGroups.findIf([&](const std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>>& entry) { return entry.first == app && entry.second->mPinned; });
+}
+
+void Dock::setAppPinned(std::shared_ptr<AppInfo> app, bool desired)
+{
+	auto pinned = pinnedGroup(app);
+	if (desired && !pinned) setPinned(prepareGroup(app), true);
+	else if (!desired && pinned) setPinned(pinned.get(), false);
+}
+
+void Dock::setPinned(Group* group, bool pinned)
+{
+	if (mPlugin->mSettings->ungroupWindows && pinned)
+	{
+		mGroups.forEach([group](std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>> entry) -> void {
+			if (entry.first == group->mAppInfo && entry.second.get() != group && entry.second->mPinned)
+			{
+				entry.second->mPinned = false;
+				entry.second->updateStyle();
+			}
+		});
+	}
+
+	group->mPinned = pinned;
+	group->updateStyle();
+	savePinned();
+}
+
+void Dock::transferPin(Group* group)
+{
+	if (!mPlugin->mInitialized || mDrawingGroups || !mPlugin->mSettings->ungroupWindows)
+		return;
+
+	Group* pin = mGroups.findIf([group](std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>> entry) -> bool {
+		return entry.first == group->mAppInfo && WindowGrouping::isIdlePin(entry.second->mPinned,
+			entry.second->mAssignedWindow != nullptr, entry.second->mWindowsCount);
+	}).get();
+	if (pin == nullptr)
+		return;
+
+	Group* next = mGroups.findIf([group, pin](std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>> entry) -> bool {
+		return entry.first == group->mAppInfo && entry.second.get() != pin &&
+			WindowGrouping::hasRepresentedWindow(entry.second->mWindowsCount);
+	}).get();
+
+	if (!WindowGrouping::isIdlePin(pin->mPinned, pin->mAssignedWindow != nullptr, pin->mWindowsCount))
+		return;
+
+	if (WindowGrouping::shouldTransferPin(mPlugin->mSettings->ungroupWindows,
+		WindowGrouping::isIdlePin(pin->mPinned, pin->mAssignedWindow != nullptr, pin->mWindowsCount), next != nullptr))
+	{
+		int pinPosition = Help::Gtk::getChildPosition(GTK_CONTAINER(mBox), pin->mButton);
+		int nextPosition = Help::Gtk::getChildPosition(GTK_CONTAINER(mBox), next->mButton);
+		pin->mPinned = false;
+		pin->updateStyle();
+		next->mPinned = true;
+		if (pinPosition >= 0 && nextPosition >= 0 && pinPosition != nextPosition)
+			gtk_box_reorder_child(GTK_BOX(mBox), next->mButton, pinPosition);
+		next->updateStyle();
+		savePinned();
+	}
+}
+
+Group* Dock::visibleNeighbor(Group* group, int step)
+{
+	auto children = gtk_container_get_children(GTK_CONTAINER(mBox));
+	auto node = g_list_find(children, group->mButton);
+	Group* neighbor = nullptr;
+	while (node && (node = step < 0 ? node->prev : node->next)) {
+		auto widget = GTK_WIDGET(node->data);
+		if (gtk_widget_get_visible(widget)) {
+			neighbor = static_cast<Group*>(g_object_get_data(G_OBJECT(widget), "group"));
+			if (neighbor) break;
+		}
+	}
+	g_list_free(children);
+	return neighbor;
+}
+
 void Dock::pinApp(std::shared_ptr<AppInfo> appInfo, Group* at)
 {
+	if (pinnedGroup(appInfo)) return;
 	std::shared_ptr<Group> group = mGroups.findIf(
 		[&appInfo](std::pair<const std::shared_ptr<AppInfo>, std::shared_ptr<Group>> g) -> bool {
 			return g.first->mId == appInfo->mId;
@@ -105,8 +231,10 @@ void Dock::pinFromUris(const gchar* const* uris, Group* at)
 		if (!g_str_has_suffix(pathStr.c_str(), ".desktop"))
 			continue;
 
-		std::string id = Help::String::toLowercase(Help::String::pathBasename(pathStr, true));
-		std::shared_ptr<AppInfo> appInfo = mPlugin->mAppInfos->search(id);
+		auto filename = Help::String::pathBasename(pathStr);
+		auto appInfo = mPlugin->mAppInfos->byDesktopId(filename.c_str());
+		if (!appInfo)
+			appInfo = mPlugin->mAppInfos->search(Help::String::toLowercase(Help::String::pathBasename(pathStr, true)));
 
 		if (appInfo->mGAppInfo != nullptr)
 		{
@@ -153,18 +281,26 @@ void Dock::drawGroups()
 
 	// store launcher positions
 	int i = 0;
-	std::map<int, std::string> AppIds;
+	// Pinned positions belong to launchers. Other ungrouped positions belong to windows.
+	using ButtonKey = std::pair<std::string, guintptr>;
+	auto buttonKey = [](Group* group) -> ButtonKey {
+		auto window = group->mPinned ? nullptr : group->mAssignedWindow;
+		return {group->mAppInfo->getId(), window ? reinterpret_cast<guintptr>(window->mXfwWindow) : 0};
+	};
+	std::map<int, ButtonKey> AppIds;
 	GList* children = gtk_container_get_children(GTK_CONTAINER(mBox));
 	for (GList* lp = children; lp != nullptr; lp = lp->next)
 	{
 		Group* group = (Group*)g_object_get_data(G_OBJECT(lp->data), "group");
-		AppIds[i++] = group->mAppInfo->getId();
+		AppIds[i++] = buttonKey(group);
 	}
 	g_list_free(children);
 
 	// Remove old groups
+	mDrawingGroups = true;
 	mPlugin->mXfw->mGroupWindows.clear();
 	mGroups.clear();
+	mDrawingGroups = false;
 
 	// Add pinned groups
 	std::list<std::string> pinnedApps = mPlugin->mSettings->pinnedAppList;
@@ -172,7 +308,14 @@ void Dock::drawGroups()
 
 	while (it != pinnedApps.end())
 	{
-		std::shared_ptr<AppInfo> appInfo = mPlugin->mAppInfos->search(Help::String::toLowercase(*it));
+		auto appInfo = PinnedApp::resolve(*it,
+			[this](const char* id) { return mPlugin->mAppInfos->byDesktopId(id); },
+			[this](const std::string& id) { return mPlugin->mAppInfos->search(Help::String::toLowercase(id)); });
+		if (!appInfo || pinnedGroup(appInfo))
+		{
+			++it;
+			continue;
+		}
 		std::shared_ptr<Group> group = std::make_shared<Group>(appInfo, true, mPlugin);
 
 		mGroups.push(appInfo, group);
@@ -198,21 +341,24 @@ void Dock::drawGroups()
 	}
 
 	// restore launcher positions, skipping dead ones
-	Store::Map<std::string, GtkWidget*> buttons;
+	std::map<ButtonKey, std::list<GtkWidget*>> buttons;
 	children = gtk_container_get_children(GTK_CONTAINER(mBox));
 	for (GList* lp = children; lp != nullptr; lp = lp->next)
 	{
 		GtkWidget* button = GTK_WIDGET(lp->data);
 		Group* group = (Group*)g_object_get_data(G_OBJECT(button), "group");
-		buttons.set(group->mAppInfo->getId(), button);
+		buttons[buttonKey(group)].push_back(button);
 	}
 	g_list_free(children);
 	i = 0;
 	for (const auto& _it : AppIds)
 	{
-		GtkWidget* button = buttons.get(_it.second);
-		if (button != nullptr)
-			gtk_box_reorder_child(GTK_BOX(mBox), button, _it.first - i);
+		auto& matches = buttons[_it.second];
+		if (!matches.empty())
+		{
+			gtk_box_reorder_child(GTK_BOX(mBox), matches.front(), _it.first - i);
+			matches.pop_front();
+		}
 		else
 			i++;
 	}

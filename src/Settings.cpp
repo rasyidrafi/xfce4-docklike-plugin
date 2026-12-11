@@ -208,6 +208,12 @@ Settings::Settings(Plugin* plugin) : mPlugin(plugin)
 			saveFile();
 		});
 
+	ungroupWindows.setup(g_key_file_get_boolean(file, "user", "ungroupWindows", nullptr),
+		[this](bool _ungroupWindows) -> void {
+			g_key_file_set_boolean(mFile.get(), "user", "ungroupWindows", _ungroupWindows);
+			saveFile();
+		});
+
 	onlyDisplayVisible.setup(g_key_file_get_boolean(file, "user", "onlyDisplayVisible", nullptr),
 		[this](bool _onlyDisplayVisible) -> void {
 			g_key_file_set_boolean(mFile.get(), "user", "onlyDisplayVisible", _onlyDisplayVisible);

@@ -64,6 +64,10 @@ public:
 
 private:
 	SettingsDialog* mSettingsDialog;
+	GDBusConnection* mPinBus = nullptr;
+	guint mPinName = 0;
+	guint mPinRegistration = 0;
+	void exportPins();
 };
 
 #endif // PLUGIN_HPP

@@ -91,11 +91,12 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow) : mGroupWindow(groupWindo
 				me->mGroupWindow->mGroup->mPlugin->mXfw->close(me->mGroupWindow, event->time);
 			else if (event->button == GDK_BUTTON_SECONDARY)
 			{
-				GtkWidget* menu = GTK_WIDGET(g_object_ref_sink(xfw_window_action_menu_new(me->mGroupWindow->mXfwWindow)));
+				GtkWidget* menu = GTK_WIDGET(g_object_ref_sink(me->mGroupWindow->mGroup->buildContextMenu(me->mGroupWindow)));
+				me->mContextMenu = menu;
 				xfce_panel_plugin_register_menu(me->mGroupWindow->mGroup->mPlugin->mXfPlugin, GTK_MENU(menu));
 				g_signal_connect(G_OBJECT(menu), "deactivate",
 					G_CALLBACK(+[](GtkMenuShell* _menu, GroupMenuItem* _me) {
-						g_object_unref(_menu);
+						g_clear_object(&_me->mContextMenu);
 						_me->mGroupWindow->mGroup->mWindowMenuShown = false;
 						_me->mGroupWindow->mGroup->setMouseLeaveTimeout();
 					}),
@@ -157,6 +158,7 @@ GroupMenuItem::GroupMenuItem(GroupWindow* groupWindow) : mGroupWindow(groupWindo
 
 GroupMenuItem::~GroupMenuItem()
 {
+	if (mContextMenu) gtk_menu_shell_deactivate(GTK_MENU_SHELL(mContextMenu));
 	mPreviewTimeout.stop();
 	g_object_unref(mItem);
 }

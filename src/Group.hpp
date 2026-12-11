@@ -84,7 +84,8 @@ public:
 	void onDraw(cairo_t* cr);
 	void onWindowActivate(GroupWindow* groupWindow);
 	void onWindowUnactivate();
-	GtkWidget* buildContextMenu();
+	GtkWidget* buildContextMenu(GroupWindow* target = nullptr);
+	void runPrimaryAction(GdkEventButton* event);
 	void onButtonPress(GdkEventButton* event);
 	void onButtonRelease(GdkEventButton* event);
 	void onMouseEnter();
@@ -93,11 +94,12 @@ public:
 	bool onDragMotion(GtkWidget* widget, GdkDragContext* context, int x, int y, guint time);
 	void onDragLeave(const GdkDragContext* context, guint time);
 	void onDragDataGet(const GdkDragContext* context, GtkSelectionData* selectionData, guint info, guint time);
-	void onDragDataReceived(const GdkDragContext* context, int x, int y, const GtkSelectionData* selectionData, guint info, guint time);
+	void onDragDataReceived(GdkDragContext* context, int x, int y, const GtkSelectionData* selectionData, guint info, guint time);
 	void onDragBegin(GdkDragContext* context);
 
 	Plugin* mPlugin;
 
+	GroupWindow* mAssignedWindow = nullptr;
 	bool mPinned;
 	bool mActive = false;
 	bool mWindowMenuShown = false;

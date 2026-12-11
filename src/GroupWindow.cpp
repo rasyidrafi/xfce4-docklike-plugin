@@ -23,7 +23,7 @@ GroupWindow::GroupWindow(XfwWindow* xfwWindow, Plugin* plugin) : mXfwWindow(xfwW
 	std::string groupName = plugin->mXfw->getGroupName(this);
 	g_debug("NEW: %s", groupName.c_str());
 	std::shared_ptr<AppInfo> appInfo = plugin->mAppInfos->search(groupName);
-	mGroup = plugin->mDock->prepareGroup(appInfo);
+	mGroup = plugin->mSettings->ungroupWindows ? plugin->mDock->prepareWindowGroup(appInfo, this) : plugin->mDock->prepareGroup(appInfo);
 	mGroupMenuItem = new GroupMenuItem(this);
 	mPreviewTimeout.setup(1000, [this]() {
 		if (mGroup->mPlugin->mSettings->showPreviews)
@@ -80,7 +80,9 @@ GroupWindow::GroupWindow(XfwWindow* xfwWindow, Plugin* plugin) : mXfwWindow(xfwW
 	g_signal_connect(G_OBJECT(mXfwWindow), "class-changed",
 		G_CALLBACK(+[](XfwWindow* window, GroupWindow* me) {
 			std::string _groupName = me->mGroup->mPlugin->mXfw->getGroupName(me);
-			Group* group = me->mGroup->mPlugin->mDock->prepareGroup(me->mGroup->mPlugin->mAppInfos->search(_groupName));
+			auto owner = me->mGroup->mPlugin;
+			auto info = owner->mAppInfos->search(_groupName);
+			Group* group = owner->mSettings->ungroupWindows ? owner->mDock->prepareWindowGroup(info, me) : owner->mDock->prepareGroup(info);
 			if (group != me->mGroup)
 			{
 				me->leaveGroup();
@@ -128,16 +130,33 @@ void GroupWindow::getInGroup()
 {
 	if (mGroupAssociated)
 		return;
+	if (mGroup->mPlugin->mSettings->ungroupWindows)
+	{
+		Group* windowGroup = mGroup->mPlugin->mDock->prepareWindowGroup(mGroup->mAppInfo, this);
+		if (windowGroup != mGroup)
+		{
+			Group* oldGroup = mGroup;
+			mGroup = windowGroup;
+			mGroup->mPlugin->mDock->transferPin(oldGroup);
+		}
+	}
 	mGroup->add(this);
 	mGroupAssociated = true;
+	mGroup->mPlugin->mDock->transferPin(mGroup);
 }
 
 void GroupWindow::leaveGroup()
 {
 	if (!mGroupAssociated)
+	{
+		mGroup->mPlugin->mDock->releaseWindowGroup(mGroup, this);
+		mGroup->mPlugin->mDock->transferPin(mGroup);
 		return;
+	}
 	mGroup->remove(this);
 	mGroupAssociated = false;
+	mGroup->mPlugin->mDock->releaseWindowGroup(mGroup, this);
+	mGroup->mPlugin->mDock->transferPin(mGroup);
 }
 
 void GroupWindow::onActivate()
@@ -162,8 +181,8 @@ void GroupWindow::updateState()
 {
 	bool onScreen = true;
 	bool onWorkspace = true;
-	bool onTasklist = !(mState & XfwWindowState::XFW_WINDOW_STATE_SKIP_TASKLIST);
 	mState = xfw_window_get_state(this->mXfwWindow);
+	bool onTasklist = !(mState & XFW_WINDOW_STATE_SKIP_TASKLIST);
 
 	if (mGroup->mPlugin->mSettings->onlyDisplayVisible)
 	{

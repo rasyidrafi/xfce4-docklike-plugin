@@ -29,6 +29,7 @@
 
 class AppInfo;
 class Group;
+class GroupWindow;
 class Plugin;
 
 class Dock
@@ -38,6 +39,13 @@ public:
 
 	Group* prepareGroup(std::shared_ptr<AppInfo> appInfo);
 
+	Group* prepareWindowGroup(std::shared_ptr<AppInfo> appInfo, GroupWindow* window);
+	void releaseWindowGroup(Group* group, GroupWindow* window);
+	std::shared_ptr<Group> pinnedGroup(std::shared_ptr<AppInfo> app);
+	void setAppPinned(std::shared_ptr<AppInfo> app, bool desired);
+	void setPinned(Group* group, bool pinned);
+	void transferPin(Group* group);
+	Group* visibleNeighbor(Group* group, int step);
 	void moveButton(Group* moving, Group* dest);
 	void savePinned();
 	void drawGroups();
@@ -59,6 +67,7 @@ private:
 	void activateGroup(Group* group);
 	void pinApp(std::shared_ptr<AppInfo> appInfo, Group* at = nullptr);
 
+	bool mDrawingGroups = false;
 	Plugin* mPlugin;
 };
 

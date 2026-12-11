@@ -143,6 +143,13 @@ void SettingsDialog::popup()
 		}),
 		this);
 
+	GObject* ungroup = gtk_builder_get_object(mBuilder, "c_ungroupWindows");
+	gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ungroup), mPlugin->mSettings->ungroupWindows);
+	g_signal_connect(ungroup, "toggled", G_CALLBACK(+[](GtkToggleButton* button, SettingsDialog* me) {
+		me->mPlugin->mSettings->ungroupWindows.set(gtk_toggle_button_get_active(button));
+		me->mPlugin->mDock->drawGroups();
+	}), this);
+
 	GObject* onlyDisplayVisible = gtk_builder_get_object(mBuilder, "c_onlyDisplayVisible");
 	if (mPlugin->mXfw->mWindowWorkspaceAvailable)
 	{

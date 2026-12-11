@@ -25,6 +25,7 @@
 #include <gio/gdesktopappinfo.h>
 
 #include <memory>
+#include <vector>
 #include <string>
 
 class Plugin;
@@ -35,6 +36,10 @@ public:
 	AppInfo(std::string id, std::string path, std::string icon, std::string name, GDesktopAppInfo* gAppInfo = nullptr) : mId(id), mPath(path), mIcon(icon), mName(name), mGAppInfo(gAppInfo, [](gpointer o) { if (o) g_object_unref(o); }) {}
 	const gchar* const* getActions() { return mGAppInfo ? g_desktop_app_info_list_actions(mGAppInfo.get()) : nullptr; };
 	std::string getId() { return mId.empty() ? mName : mId; };
+	enum class LaunchMode { DesktopAction, ExplicitWindow, Default };
+	LaunchMode launchMode();
+	bool supportsNewWindow() { return launchMode() != LaunchMode::Default; }
+	void launchAnother();
 	void launch();
 	void launchAction(const gchar* action);
 	void edit();
@@ -52,6 +57,7 @@ public:
 	explicit AppInfos(Plugin* plugin);
 
 	std::shared_ptr<AppInfo> search(std::string id);
+	std::shared_ptr<AppInfo> byDesktopId(const char* desktopId);
 	bool selectLauncher(const gchar* classId);
 	void createLauncher(const gchar* classId);
 
@@ -64,7 +70,8 @@ private:
 
 	Plugin* mPlugin;
 	std::list<std::string> mXdgDataDirs;
-	Store::Map<const std::string, std::shared_ptr<AppInfo>> mAppInfoWMClasses;
+	std::map<std::string, std::vector<std::shared_ptr<AppInfo>>> mAppInfoWMClasses;
+	Store::Map<const std::string, std::shared_ptr<AppInfo>> mUnknown;
 	Store::Map<const std::string, std::shared_ptr<AppInfo>> mAppInfoIds;
 	Store::Map<const std::string, std::shared_ptr<AppInfo>> mAppInfoNames;
 	Store::Map<const std::string, std::shared_ptr<AppInfo>> mAppInfoUserSet;

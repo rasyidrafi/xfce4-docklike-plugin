@@ -17,6 +17,7 @@
  */
 
 #include "Xfw.hpp"
+#include "WindowIdentity.hpp"
 #include "Helpers.hpp"
 
 #include <fcntl.h>
@@ -137,7 +138,10 @@ std::string Xfw::getGroupNameSys(XfwWindow* xfwWindow)
 {
 	// Xfw method const char *
 	const gchar* const* class_ids = xfw_window_get_class_ids(xfwWindow);
-	if (!xfce_str_is_empty(class_ids[0]))
+	const char* preferred = WindowIdentity::preferredClassId(class_ids);
+	if (WindowIdentity::isCrxInstance(preferred))
+		return preferred;
+	if (class_ids && !xfce_str_is_empty(class_ids[0]))
 	{
 		// Chromium browsers use "crx_<appid>" as the instance-id for installed web
 		// apps/PWAs, regardless of the browser (fork) name, so prefer it directly.

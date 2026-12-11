@@ -76,3 +76,7 @@ i18n.merge_file(
   install: true,
   install_dir: get_option('prefix') / get_option('datadir') / plugin_install_subdir,
 )
+
+foreach suite : ['window-identity', 'window-grouping', 'context-action', 'pinned-app']
+  test(suite, executable('test-' + suite, 'test-' + suite + '.cpp'))
+endforeach

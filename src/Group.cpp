@@ -17,6 +17,7 @@
  */
 
 #include "Group.hpp"
+#include "ContextAction.hpp"
 
 #include <math.h>
 
@@ -977,26 +978,68 @@ void Group::setTopWindow(GroupWindow* groupWindow)
 	mTopWindowIndex = mWindows.getIndex(groupWindow);
 }
 
-GtkWidget* Group::buildContextMenu()
+GtkWidget* Group::buildContextMenu(GroupWindow* groupWindow)
 {
-	GtkWidget* menu = gtk_menu_new();
+	auto menu = gtk_menu_new();
 
-	if (mAppInfo->mGAppInfo != nullptr)
-	{
-		GtkWidget* item = gtk_check_menu_item_new_with_label(mPinned ? _("Pinned to Dock") : _("Pin to Dock"));
-		gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), mPinned);
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-		g_signal_connect(G_OBJECT(item), "toggled",
-			G_CALLBACK(+[](GtkCheckMenuItem* _item, Group* group) {
-				group->mPinned = !group->mPinned;
-				if (!group->mPinned)
-					group->updateStyle();
-				group->mPlugin->mDock->savePinned();
-			}),
-			this);
-
+	auto append = [](GtkWidget* parent, const char* label) {
+		auto item = gtk_menu_item_new_with_label(label);
+		gtk_menu_shell_append(GTK_MENU_SHELL(parent), item);
+		return item;
+	};
+	using Callback = std::function<void()>;
+	auto action = [&](GtkWidget* parent, const char* label, Callback fn) {
+		auto item = append(parent, label);
+		g_signal_connect_data(item, "activate", G_CALLBACK(+[](GtkMenuItem*, Callback* f) { Callback invoke = *f; invoke(); }),
+			new Callback(std::move(fn)), +[](gpointer data, GClosure*) { delete static_cast<Callback*>(data); }, GConnectFlags(0));
+		return item;
+	};
+	auto app = mAppInfo;
+	using WindowRef = std::shared_ptr<XfwWindow>;
+	auto retain = [](XfwWindow* w) { return WindowRef(XFW_WINDOW(g_object_ref(w)), g_object_unref); };
+	std::vector<WindowRef> targets;
+	if (groupWindow) targets.push_back(retain(groupWindow->mXfwWindow));
+	else mWindows.forEach([&](GroupWindow* w) {
+		if (!w->getState(XFW_WINDOW_STATE_SKIP_TASKLIST)) targets.push_back(retain(w->mXfwWindow));
+	});
+	auto focus = [this](WindowRef w) { auto live = mPlugin->mXfw->mGroupWindows.get(w.get()); if (live) live->activate(gtk_get_current_event_time()); };
+	auto dismiss = [this](WindowRef w) { auto live = mPlugin->mXfw->mGroupWindows.get(w.get()); if (live) mPlugin->mXfw->close(live.get(), gtk_get_current_event_time()); };
+	gtk_widget_set_sensitive(append(menu, app->mName.c_str()), FALSE);
+	if (groupWindow) {
+		auto title = xfw_window_get_name(groupWindow->mXfwWindow);
+		if (title && *title && app->mName != title) gtk_widget_set_sensitive(append(menu, title), FALSE);
+	}
+	gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
+	auto primary = ContextAction::choose(!app->mPath.empty(), app->supportsNewWindow(), targets.size());
+	if (primary == ContextAction::Open) {
+		auto label = g_strdup_printf(_("Open %s"), app->mName.c_str());
+		action(menu, label, [app] { app->launch(); }); g_free(label);
+	} else if (primary == ContextAction::NewWindow) action(menu, _("New Window  (Shift+Click)"), [app] { app->launchAnother(); });
+	else if (primary == ContextAction::ShowWindow) action(menu, _("Show Window"), [focus, targets] { focus(targets.front()); });
+	if (targets.size() > 1) {
+		auto windows = gtk_menu_new();
+		auto label = g_strdup_printf(_("Windows (%u)"), unsigned(targets.size()));
+		gtk_menu_item_set_submenu(GTK_MENU_ITEM(append(menu, label)), windows); g_free(label);
+		for (auto w : targets) action(windows, xfw_window_get_name(w.get()), [focus, w] { focus(w); });
+	}
+	auto target = groupWindow ? groupWindow : (mWindows.size() == 1 && mPlugin->mSettings->noWindowsListIfSingle ? mWindows.get(0) : nullptr);
+	auto more = target ? xfw_window_action_menu_new(target->mXfwWindow) : gtk_menu_new();
+	if (!app->mPath.empty()) {
+		for (auto actions = app->getActions(); actions && *actions; ++actions) {
+			std::string id = *actions;
+			if (id == "new-window") continue;
+			auto label = g_desktop_app_info_get_action_name(app->mGAppInfo.get(), id.c_str());
+			action(menu, label, [app, id] { app->launchAction(id.c_str()); }); g_free(label);
+		}
+		bool desired = !mPlugin->mDock->pinnedGroup(app);
+		action(menu, desired ? _("Pin to Taskbar") : _("Unpin from Taskbar"), [this, app, desired] {
+			mPlugin->mDock->setAppPinned(app, desired);
+		});
+		action(more, _("Edit Launcher"), [app] { app->edit(); });
+		if (!app->supportsNewWindow()) action(more, _("Launch new instance"), [app] { app->launch(); });
 		if (mPlugin->mHotkeys->mAddShortcutUIAvailable)
 		{
+			GtkWidget* item;
 			std::string shortcut = mPlugin->mHotkeys->getShortcut(mAppInfo->mId);
 			gchar* command = g_strdup("xfce4-keyboard-settings --shortcuts");
 			if (shortcut.empty())
@@ -1020,7 +1063,7 @@ GtkWidget* Group::buildContextMenu()
 				gtk_accel_label_set_accel(GTK_ACCEL_LABEL(label), key, mods);
 			}
 			g_object_set_data_full(G_OBJECT(item), "command", command, g_free);
-			gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
+			gtk_menu_shell_append(GTK_MENU_SHELL(more), item);
 			g_signal_connect(G_OBJECT(item), "activate",
 				G_CALLBACK(+[](GtkMenuItem* _item) {
 					GError* error = nullptr;
@@ -1034,40 +1077,6 @@ GtkWidget* Group::buildContextMenu()
 				nullptr);
 		}
 
-		item = gtk_menu_item_new_with_label(_("Edit Launcher..."));
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-		g_signal_connect(G_OBJECT(item), "activate",
-			G_CALLBACK(+[](GtkMenuItem* _item, AppInfo* appInfo) {
-				appInfo->edit();
-			}),
-			mAppInfo.get());
-
-		item = gtk_menu_item_new_with_label(_("Launch new instance"));
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-		g_signal_connect(G_OBJECT(item), "activate",
-			G_CALLBACK(+[](GtkMenuItem* _item, AppInfo* appInfo) {
-				appInfo->launch();
-			}),
-			mAppInfo.get());
-
-		const gchar* const* actions = mAppInfo->getActions();
-		if (actions[0] != nullptr)
-		{
-			gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-			for (int i = 0; actions[i] != nullptr; i++)
-			{
-				gchar* action_name = g_desktop_app_info_get_action_name(mAppInfo->mGAppInfo.get(), actions[i]);
-				item = gtk_menu_item_new_with_label(action_name);
-				g_free(action_name);
-				g_object_set_data((GObject*)item, "action", (gpointer)actions[i]);
-				gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-				g_signal_connect(G_OBJECT(item), "activate",
-					G_CALLBACK(+[](GtkMenuItem* _item, AppInfo* appInfo) {
-						appInfo->launchAction((const gchar*)g_object_get_data((GObject*)_item, "action"));
-					}),
-					mAppInfo.get());
-			}
-		}
 	}
 	else
 	{
@@ -1106,27 +1115,27 @@ GtkWidget* Group::buildContextMenu()
 		}
 	}
 
-	if (mWindows.size() == 1 && mPlugin->mSettings->noWindowsListIfSingle)
-	{
-		GtkWidget* item = gtk_menu_item_new_with_label(_("Window Actions"));
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-		gtk_menu_item_set_submenu(GTK_MENU_ITEM(item), xfw_window_action_menu_new(mWindows.get(mTopWindowIndex)->mXfwWindow));
+	bool vertical = gtk_orientable_get_orientation(GTK_ORIENTABLE(mPlugin->mDock->mBox)) == GTK_ORIENTATION_VERTICAL;
+	bool rtl = !vertical && gtk_widget_get_direction(mPlugin->mDock->mBox) == GTK_TEXT_DIR_RTL;
+	std::weak_ptr<Group> owner = mPlugin->mDock->mGroups.findIf([this](const std::pair<std::shared_ptr<AppInfo>, std::shared_ptr<Group>>& e) { return e.second.get() == this; });
+	for (int step : {-1, 1}) {
+		const char* label = vertical ? (step < 0 ? _("Move Up") : _("Move Down")) :
+			((step < 0) != rtl ? _("Move Left") : _("Move Right"));
+		auto item = action(more, label, [owner, step] {
+			if (auto g = owner.lock()) if (auto dest = g->mPlugin->mDock->visibleNeighbor(g.get(), step)) g->mPlugin->mDock->moveButton(g.get(), dest);
+		});
+		gtk_widget_set_sensitive(item, mPlugin->mDock->visibleNeighbor(this, step) != nullptr);
 	}
-	else if (mWindows.size() > 0)
-	{
-		GtkWidget* item = gtk_menu_item_new_with_label(mWindows.size() == 1 ? _("Close") : _("Close All"));
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), gtk_separator_menu_item_new());
-		gtk_menu_shell_append(GTK_MENU_SHELL(menu), item);
-		g_signal_connect(G_OBJECT(item), "activate",
-			G_CALLBACK(+[](GtkMenuItem* _item, Group* group) {
-				group->closeAll();
-			}),
-			this);
+	auto children = gtk_container_get_children(GTK_CONTAINER(more));
+	if (children) gtk_menu_item_set_submenu(GTK_MENU_ITEM(append(menu, _("More Options"))), more);
+	else { g_object_ref_sink(more); g_object_unref(more); }
+	g_list_free(children);
+	if (targets.size() == 1) action(menu, _("Close This Window"), [dismiss, targets] { dismiss(targets.front()); });
+	else if (targets.size() > 1) {
+		auto label = g_strdup_printf(_("Close All %u Windows"), unsigned(targets.size()));
+		action(menu, label, [dismiss, targets] { for (const auto& w : targets) dismiss(w); }); g_free(label);
 	}
-
 	gtk_widget_show_all(menu);
-
 	return menu;
 }
 
@@ -1148,6 +1157,21 @@ void Group::onButtonPress(GdkEventButton* event)
 	}
 }
 
+void Group::runPrimaryAction(GdkEventButton* event)
+{
+	switch (ContextAction::choose(!mAppInfo->mPath.empty(), mAppInfo->supportsNewWindow(), mWindowsCount)) {
+	case ContextAction::Open: mAppInfo->launch(); break;
+	case ContextAction::NewWindow: mAppInfo->launchAnother(); break;
+	case ContextAction::ShowWindow: {
+		auto window = mWindows.findIf([](GroupWindow* w) { return !w->getState(XFW_WINDOW_STATE_SKIP_TASKLIST); });
+		if (window) window->activate(event->time);
+		break;
+	}
+	case ContextAction::ListWindows: mGroupMenu.popup(); break;
+	case ContextAction::Unavailable: break;
+	}
+}
+
 void Group::onButtonRelease(GdkEventButton* event)
 {
 	if (event->button == GDK_BUTTON_MIDDLE)
@@ -1161,7 +1185,7 @@ void Group::onButtonRelease(GdkEventButton* event)
 		}
 		case BEHAVIOR_LAUNCH_NEW:
 		{
-			mAppInfo->launch();
+			runPrimaryAction(event);
 			break;
 		}
 		case BEHAVIOR_DO_NOTHING:
@@ -1170,7 +1194,9 @@ void Group::onButtonRelease(GdkEventButton* event)
 		}
 		}
 	}
-	else if (event->state & GDK_SHIFT_MASK || (mPinned && !mWindowsCount))
+	else if (event->state & GDK_SHIFT_MASK)
+		runPrimaryAction(event);
+	else if (mPinned && !mWindowsCount)
 		mAppInfo->launch();
 	else if (mActive)
 		minimizeAll();
@@ -1236,7 +1262,7 @@ void Group::onDragDataGet(const GdkDragContext* context, GtkSelectionData* selec
 		(const guchar*)dragId.data(), static_cast<gint>(dragId.size()));
 }
 
-void Group::onDragDataReceived(const GdkDragContext* context, int x, int y, const GtkSelectionData* selectionData, guint info, guint time)
+void Group::onDragDataReceived(GdkDragContext* context, int x, int y, const GtkSelectionData* selectionData, guint info, guint time)
 {
 	gchar* targetName = gdk_atom_name(gtk_selection_data_get_target(selectionData));
 	std::string target = (targetName != nullptr) ? targetName : "";
@@ -1261,6 +1287,15 @@ void Group::onDragDataReceived(const GdkDragContext* context, int x, int y, cons
 	if (data == nullptr || length <= 0 || gtk_selection_data_get_format(selectionData) != 8
 		|| gtk_selection_data_get_data_type(selectionData) != gtk_selection_data_get_target(selectionData))
 		return;
+
+	// Ungrouped windows may share a desktop ID. Prefer the actual source button.
+	GtkWidget* source = gtk_drag_get_source_widget(context);
+	if (source && gtk_widget_get_parent(source) == mPlugin->mDock->mBox)
+	{
+		auto group = static_cast<Group*>(g_object_get_data(G_OBJECT(source), "group"));
+		if (group) mPlugin->mDock->moveButton(group, this);
+		return;
+	}
 
 	std::string dragId((const char*)data, length);
 	std::shared_ptr<Group> moving = mPlugin->mDock->mGroups.findIf(
